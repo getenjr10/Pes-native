@@ -72,13 +72,12 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Ensure local.properties points to SDK & NDK
+      - name: Ensure local.properties points to SDK
         working-directory: ${{ steps.detect.outputs.project_dir }}
         shell: bash
         run: |
           cat > local.properties <<EOF
           sdk.dir=${ANDROID_HOME}
-          ndk.dir=${ANDROID_HOME}/ndk/24.0.8215888
           EOF
 
       - name: Sync repo input_controls into Android assets (if present)
@@ -132,7 +131,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash
         run: |
-          UNSIGNED_APK=$(find "${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/release" -name "*-unsigned.apk" | head -n 1)
+          UNSIGNED_APK=$(find "${{ steps.detect.outputs.project_dir }}" -path "*/outputs/apk/release/*-unsigned.apk" | head -n 1)
           if [ -n "$UNSIGNED_APK" ]; then
             SIGNED_APK="${UNSIGNED_APK%-unsigned.apk}-arm64-v8a-signed.apk"
             "${ANDROID_HOME}/build-tools/35.0.0/apksigner" sign \
@@ -146,13 +145,19 @@ jobs:
           fi
 
       - name: Inspect built APK structure
+        id: find_apk
         shell: bash
         run: |
-          APK=$(find "${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk" -name "*.apk" | sort | tail -n 1)
+          APK=$(find "${{ steps.detect.outputs.project_dir }}" -path "*/outputs/apk/*.apk" -o -path "*/outputs/apk/*/*.apk" | sort | tail -n 1)
+          if [ -z "$APK" ]; then
+            echo "Searching all APK files in workspace..."
+            APK=$(find . -name "*.apk" | sort | tail -n 1)
+          fi
           if [ -z "$APK" ]; then
             echo "::error::No APK file found after Gradle build."
             exit 1
           fi
+          echo "apk_dir=$(dirname "$APK")" >> "$GITHUB_OUTPUT"
           echo "APK: $APK"
           ls -lh "$APK"
           unzip -l "$APK" | grep -E "AndroidManifest\.xml|classes\.dex|resources\.arsc|lib/arm64-v8a/|assets/" | head -n 40 || true
@@ -161,6 +166,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pes-native-arm64-v8a-${{ github.event.inputs.build_type || 'debug' }}
-          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/**/*.apk
+          path: ${{ steps.find_apk.outputs.apk_dir }}/*.apk
           if-no-files-found: error
           retention-days: 30
