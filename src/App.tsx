@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Code2, Gamepad2, Layers, Sliders } from 'lucide-react';
+import { Code2, Gamepad2, Layers, Sliders, SlidersHorizontal, Tv } from 'lucide-react';
+import { LauncherView } from './components/LauncherView';
 import { InputControlsView } from './components/InputControlsView';
+import { FootballControlsView } from './components/FootballControlsView';
 import { ComponentsView } from './components/ComponentsView';
 import { ContainerConfigView } from './components/ContainerConfigView';
 import { NativeSourcesView } from './components/NativeSourcesView';
@@ -11,10 +13,10 @@ import type {
   SubmoduleInfo,
 } from './types';
 
-type TabId = 'controls' | 'components' | 'config' | 'sources';
+type TabId = 'launcher' | 'controls' | 'editpad' | 'components' | 'config' | 'sources';
 
 export function App() {
-  const [tab, setTab] = useState<TabId>('controls');
+  const [tab, setTab] = useState<TabId>('launcher');
   const [profiles, setProfiles] = useState<InputProfileSummary[]>([]);
   const [categories, setCategories] = useState<ComponentCategory[]>([]);
   const [nativeFiles, setNativeFiles] = useState<NativeSourceEntry[]>([]);
@@ -57,6 +59,8 @@ export function App() {
   }, [fetchProfiles]);
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+    { id: 'launcher', label: 'Launcher', icon: <Tv className="h-4 w-4" /> },
+    { id: 'editpad', label: 'Edit Kontrol', icon: <SlidersHorizontal className="h-4 w-4" /> },
     { id: 'controls', label: 'Input Controls', icon: <Gamepad2 className="h-4 w-4" /> },
     { id: 'components', label: 'Components', icon: <Layers className="h-4 w-4" /> },
     { id: 'config', label: 'Container Config', icon: <Sliders className="h-4 w-4" /> },
@@ -101,6 +105,14 @@ export function App() {
       </header>
 
       <main className="min-h-0 flex-1 overflow-hidden">
+        {tab === 'launcher' && (
+          <LauncherView
+            categories={categories}
+            onOpenEditControls={() => setTab('editpad')}
+            onOpenComponents={() => setTab('components')}
+          />
+        )}
+        {tab === 'editpad' && <FootballControlsView />}
         {tab === 'controls' && (
           <InputControlsView
             profiles={profiles}

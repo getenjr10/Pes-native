@@ -1,0 +1,166 @@
+name: Build Android APK (arm64-v8a)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Gradle build variant
+        required: true
+        default: debug
+        type: choice
+        options:
+          - debug
+          - release
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - ".github/workflows/build-arm64-apk.yml"
+      - ".gitmodules"
+      - "android_alsa/**"
+      - "glibc_patches/**"
+      - "input_controls/**"
+      - "installable_components/**"
+
+jobs:
+  build-arm64-v8a:
+    name: Build arm64-v8a APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Verify Android project directory
+        id: detect
+        shell: bash
+        run: |
+          if [ -f "app/gradlew" ]; then
+            PROJECT_DIR="app"
+          elif [ -f "gradlew" ]; then
+            PROJECT_DIR="."
+          else
+            echo "::error::gradlew not found. Ensure the 'app' submodule (brunodev85/winlator-app) is initialized."
+            exit 1
+          fi
+          echo "project_dir=${PROJECT_DIR}" >> "$GITHUB_OUTPUT"
+          chmod +x "${PROJECT_DIR}/gradlew"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK, NDK 24 & CMake 3.22.1
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;24.0.8215888
+            cmake;3.22.1
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Ensure local.properties points to SDK & NDK
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        shell: bash
+        run: |
+          cat > local.properties <<EOF
+          sdk.dir=${ANDROID_HOME}
+          ndk.dir=${ANDROID_HOME}/ndk/24.0.8215888
+          EOF
+
+      - name: Sync repo input_controls into Android assets (if present)
+        shell: bash
+        run: |
+          ASSETS_DIR="${{ steps.detect.outputs.project_dir }}/app/src/main/assets/inputcontrols/profiles"
+          if [ -d "input_controls" ] && [ -d "$ASSETS_DIR" ]; then
+            cp -f input_controls/*.icp "$ASSETS_DIR/"
+            cp -f input_controls/index.txt "$ASSETS_DIR/" 2>/dev/null || true
+            echo "Synced input_controls into $ASSETS_DIR"
+          else
+            echo "Skipping input_controls sync (assets folder not found at $ASSETS_DIR)."
+          fi
+
+      - name: Decode release keystore (optional)
+        id: keystore
+        if: ${{ github.event.inputs.build_type == 'release' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::KEYSTORE_BASE64 secret not set; release APK will be unsigned."
+          fi
+
+      - name: Build APK (arm64-v8a)
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        shell: bash
+        run: |
+          BUILD_TYPE="${{ github.event.inputs.build_type || 'debug' }}"
+          if [ "$BUILD_TYPE" = "release" ]; then
+            TASK="assembleRelease"
+          else
+            TASK="assembleDebug"
+          fi
+          chmod +x ./gradlew
+          ./gradlew "$TASK" \
+            -Pandroid.injected.build.abi=arm64-v8a \
+            --stacktrace \
+            --no-daemon
+
+      - name: Sign release APK (if keystore provided)
+        if: ${{ github.event.inputs.build_type == 'release' && steps.keystore.outputs.signed == 'true' }}
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          UNSIGNED_APK=$(find "${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/release" -name "*-unsigned.apk" | head -n 1)
+          if [ -n "$UNSIGNED_APK" ]; then
+            SIGNED_APK="${UNSIGNED_APK%-unsigned.apk}-arm64-v8a-signed.apk"
+            "${ANDROID_HOME}/build-tools/35.0.0/apksigner" sign \
+              --ks "${{ runner.temp }}/release.jks" \
+              --ks-pass "env:KEYSTORE_PASSWORD" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "env:KEY_PASSWORD" \
+              --out "$SIGNED_APK" \
+              "$UNSIGNED_APK"
+            echo "Signed APK created: $SIGNED_APK"
+          fi
+
+      - name: Inspect built APK structure
+        shell: bash
+        run: |
+          APK=$(find "${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk" -name "*.apk" | sort | tail -n 1)
+          if [ -z "$APK" ]; then
+            echo "::error::No APK file found after Gradle build."
+            exit 1
+          fi
+          echo "APK: $APK"
+          ls -lh "$APK"
+          unzip -l "$APK" | grep -E "AndroidManifest\.xml|classes\.dex|resources\.arsc|lib/arm64-v8a/|assets/" | head -n 40 || true
+
+      - name: Upload arm64-v8a APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pes-native-arm64-v8a-${{ github.event.inputs.build_type || 'debug' }}
+          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 30
